@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Termux Arabic
 
 on:
   push:
@@ -9,111 +9,74 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Create project
+      - name: Get Termux source
         run: |
-          mkdir -p app/src/main/java/com/example/myapp
+          git init -q .
+          git fetch -q --depth 1 https://github.com/termux/termux-app 8629e632fcb95da272221be327db653fb24befe9
+          git checkout -q FETCH_HEAD
 
-          cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "MyApp"
-          include ':app'
-          EOF
+      - name: Add Arabic support and permissions
+        run: |
+          cat > patch.py <<'PY'
+          import re
 
-          cat > app/build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application' version '8.7.3'
-          }
-          android {
-              namespace 'com.example.myapp'
-              compileSdk 35
-              defaultConfig {
-                  applicationId 'com.example.myapp'
-                  minSdk 24
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
-              }
-          }
-          EOF
+          def sub(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              assert s.count(old) == 1, "patch failed: " + old
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application
-                  android:label="ملاحظاتي"
-                  android:supportsRtl="true"
-                  android:theme="@android:style/Theme.Material.Light.DarkActionBar">
-                  <activity android:name=".MainActivity" android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          EOF
+          R = "terminal-view/src/main/java/com/termux/view/TerminalRenderer.java"
+          sub(R, "            int currentCharIndex = 0;\n",
+                 "            int currentCharIndex = 0;\n            boolean lastRunArabic = false;\n")
+          sub(R, "                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch) {\n",
+                 "                boolean arabic = isArabic(codePoint);\n"
+                 "                if (codePoint == ' ' && lastRunArabic) {\n"
+                 "                    int next = currentCharIndex;\n"
+                 "                    while (next < charsUsedInLine && line[next] == ' ') next++;\n"
+                 "                    arabic = next < charsUsedInLine && isArabic(line[next]);\n"
+                 "                }\n\n"
+                 "                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection\n"
+                 "                    || arabic != lastRunArabic || (!arabic && (fontWidthMismatch || lastRunFontWidthMismatch))) {\n")
+          sub(R, "                    lastRunFontWidthMismatch = fontWidthMismatch;\n                }\n",
+                 "                    lastRunFontWidthMismatch = fontWidthMismatch;\n                    lastRunArabic = arabic;\n                }\n")
+          sub(R, "        mes = mes / mFontWidth;\n",
+                 "        boolean rtl = false;\n"
+                 "        for (int i = startCharIndex; i < startCharIndex + runWidthChars; i++) {\n"
+                 "            if (isArabic(text[i])) { rtl = true; break; }\n"
+                 "        }\n"
+                 "        if (rtl) mes = mTextPaint.measureText(text, startCharIndex, runWidthChars);\n\n"
+                 "        mes = mes / mFontWidth;\n")
+          sub(R, "left, y - mFontLineSpacingAndAscent, false, mTextPaint);",
+                 "left, y - mFontLineSpacingAndAscent, rtl, mTextPaint);")
+          sub(R, "    private void drawTextRun(",
+                 "    private static boolean isArabic(int c) {\n"
+                 "        return (c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F)\n"
+                 "            || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF)\n"
+                 "            || (c >= 0xFE70 && c <= 0xFEFC);\n"
+                 "    }\n\n"
+                 "    private void drawTextRun(")
 
-          cat > app/src/main/java/com/example/myapp/MainActivity.java <<'EOF'
-          package com.example.myapp;
-
-          import android.app.Activity;
-          import android.content.SharedPreferences;
-          import android.os.Bundle;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-
-          public class MainActivity extends Activity {
-              private EditText note;
-              private SharedPreferences prefs;
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  prefs = getSharedPreferences("notes", MODE_PRIVATE);
-
-                  LinearLayout layout = new LinearLayout(this);
-                  layout.setOrientation(LinearLayout.VERTICAL);
-                  layout.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-                  layout.setPadding(40, 40, 40, 40);
-
-                  note = new EditText(this);
-                  note.setHint("اكتب ملاحظتك هنا...");
-                  note.setGravity(Gravity.TOP | Gravity.START);
-                  note.setText(prefs.getString("text", ""));
-
-                  layout.addView(note, new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT,
-                          LinearLayout.LayoutParams.MATCH_PARENT));
-                  setContentView(layout);
-              }
-
-              @Override
-              protected void onPause() {
-                  super.onPause();
-                  prefs.edit().putString("text", note.getText().toString()).apply();
-              }
-          }
-          EOF
+          M = "app/src/main/AndroidManifest.xml"
+          extra = "".join('<uses-permission android:name="android.permission.%s" />\n    ' % p for p in
+              ["CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "READ_CONTACTS"])
+          sub(M, '<uses-permission android:name="android.permission.INTERNET" />',
+                 extra + '<uses-permission android:name="android.permission.INTERNET" />')
+          print("patch ok")
+          PY
+          python3 patch.py
 
       - name: Build
-        run: gradle assembleDebug --no-daemon
+        env:
+          TERMUX_PACKAGE_VARIANT: apt-android-7
+        run: ./gradlew assembleDebug
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: MyApp-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Termux-Arabic-apk
+          path: app/build/outputs/apk/debug/*arm64-v8a.apk
+          if-no-files-found: error
