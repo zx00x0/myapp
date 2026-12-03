@@ -1,0 +1,80 @@
+name: Build Termux Arabic
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Get Termux source
+        run: |
+          git init -q .
+          git fetch -q --depth 1 https://github.com/termux/termux-app 8629e632fcb95da272221be327db653fb24befe9
+          git checkout -q FETCH_HEAD
+
+      - name: Add Arabic support and permissions
+        run: |
+          cat > patch.py <<'PY'
+          import re
+
+          def sub(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              assert s.count(old) == 1, "patch failed: " + old
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+
+          R = "terminal-view/src/main/java/com/termux/view/TerminalRenderer.java"
+          sub(R, "            int currentCharIndex = 0;\n",
+                 "            int currentCharIndex = 0;\n            boolean lastRunArabic = false;\n")
+          sub(R, "                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch) {\n",
+                 "                boolean arabic = isArabic(codePoint);\n"
+                 "                if (codePoint == ' ' && lastRunArabic) {\n"
+                 "                    int next = currentCharIndex;\n"
+                 "                    while (next < charsUsedInLine && line[next] == ' ') next++;\n"
+                 "                    arabic = next < charsUsedInLine && isArabic(line[next]);\n"
+                 "                }\n\n"
+                 "                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection\n"
+                 "                    || arabic != lastRunArabic || (!arabic && (fontWidthMismatch || lastRunFontWidthMismatch))) {\n")
+          sub(R, "                    lastRunFontWidthMismatch = fontWidthMismatch;\n                }\n",
+                 "                    lastRunFontWidthMismatch = fontWidthMismatch;\n                    lastRunArabic = arabic;\n                }\n")
+          sub(R, "        mes = mes / mFontWidth;\n",
+                 "        boolean rtl = false;\n"
+                 "        for (int i = startCharIndex; i < startCharIndex + runWidthChars; i++) {\n"
+                 "            if (isArabic(text[i])) { rtl = true; break; }\n"
+                 "        }\n"
+                 "        if (rtl) mes = mTextPaint.measureText(text, startCharIndex, runWidthChars);\n\n"
+                 "        mes = mes / mFontWidth;\n")
+          sub(R, "left, y - mFontLineSpacingAndAscent, false, mTextPaint);",
+                 "left, y - mFontLineSpacingAndAscent, rtl, mTextPaint);")
+          sub(R, "    private void drawTextRun(",
+                 "    private static boolean isArabic(int c) {\n"
+                 "        return (c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F)\n"
+                 "            || (c >= 0x08A0 && c <= 0x08FF) || (c >= 0xFB50 && c <= 0xFDFF)\n"
+                 "            || (c >= 0xFE70 && c <= 0xFEFC);\n"
+                 "    }\n\n"
+                 "    private void drawTextRun(")
+
+          M = "app/src/main/AndroidManifest.xml"
+          extra = "".join('<uses-permission android:name="android.permission.%s" />\n    ' % p for p in
+              ["CAMERA", "RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "READ_CONTACTS"])
+          sub(M, '<uses-permission android:name="android.permission.INTERNET" />',
+                 extra + '<uses-permission android:name="android.permission.INTERNET" />')
+          print("patch ok")
+          PY
+          python3 patch.py
+
+      - name: Build
+        env:
+          TERMUX_PACKAGE_VARIANT: apt-android-7
+        run: ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Termux-Arabic-apk
+          path: app/build/outputs/apk/debug/*arm64-v8a.apk
+          if-no-files-found: error
